@@ -52,10 +52,10 @@ Only the fields present are changed. `visibility: "public"` requires a bundle; t
 `{"app": "…", "entry_path": "index.html"}` (entry optional). Returns
 ```json
 {"upload_url": "https://www.runapps.ai/api/agent/upload/<token>", "method": "PUT",
- "content_type": "application/zip", "max_bytes": 52428800, "expires_in": 600,
+ "content_type": "application/zip", "max_bytes": 104857600, "expires_in": 600,
  "curl": "curl -sS -X PUT -H 'Content-Type: application/zip' --data-binary @app.zip '<upload_url>'"}
 ```
-The URL is single-use and needs no other authentication. The PUT answers `{"success": true, "data": <bundle report>}` or `{"success": false, "error": "…"}` (not a zip, no HTML file, entry not found, over 50 MB, link expired). On success the new bundle is live immediately and the old one is deleted.
+The URL is single-use and needs no other authentication. The PUT answers `{"success": true, "data": <bundle report>}` or `{"success": false, "error": "…"}` (not a zip, no HTML file, entry not found, over 100 MB, link expired). On success the new bundle is live immediately and the old one is deleted.
 
 ### `upload_bundle_base64` — scope `develop`
 `{"app": "…", "data_base64": "<zip as base64>", "entry_path": "…"}`. Same effect and report as the PUT. For small bundles only (the whole zip travels inside the JSON-RPC message).
