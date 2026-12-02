@@ -1,6 +1,6 @@
 ---
 name: runapps
-description: "Build and publish AI web apps on RunApps (runapps.ai) through its MCP tools, and write the app code with the RunApps JavaScript SDK (@runappsai/sdk). Covers getting authorized and connected (device-code flow, agent key, Bearer header, scopes), the platform model (apps, slugs, bundles, visibility and review, creator fee), every MCP tool, the SDK (sign-in, chat, agents with tools, skills and a JS sandbox, images, audio, video, per-user files, IndexedDB sync, private prompts), the bundle rules (zip layout, dot files, entry page) and the safety rules. Use whenever the runapps MCP server is connected, or when a task mentions RunApps, runapps.dev, publishing an app there, the RunApps SDK, or an rk_ key."
+description: "Build and publish AI web apps on RunApps (runapps.ai) through its MCP tools, and write the app code with the RunApps JavaScript SDK (@runappsai/sdk). Covers getting authorized and connected (device-code flow, agent key, Bearer header, scopes), the platform model (apps, slugs, bundles, visibility and review, creator fee), every MCP tool, the SDK (sign-in, chat, agents with tools, skills and a JS sandbox, images, audio, video, per-user files, IndexedDB sync, private prompts, server functions), the bundle rules (zip layout, dot files, entry page) and the safety rules. Use whenever the runapps MCP server is connected, or when a task mentions RunApps, runapps.dev, publishing an app there, the RunApps SDK, or an rk_ key."
 license: MIT
 ---
 # RunApps via MCP
@@ -30,6 +30,7 @@ The same key works at the gateway (`https://www.runapps.ai/v1`, OpenAI-compatibl
 | Visibility | `draft` (only the creator) → `private` (unlisted: anyone with the link, no review) or `public` (in the library; the **first** move to public is reviewed and shows as `pending`, later updates are live at once; a rejection carries a `review_note`). | `update_app` with `visibility`, `get_review` |
 | User & sign-in | Users sign in with their RunApps account inside the app (the SDK does it; `new RunApps()` with no key). Each user pays their own model usage plus the creator fee. The app never holds a key. | SDK (`references/sdk.md`) |
 | Private prompts | Prompt files the app ships but browsers never see: `.private/prompts/<id>.md` in the zip; the app sends `prompt: { id, vars }` and the gateway fills and prepends it. | `get_app` / `check_bundle` list the ids found |
+| Server functions | The app's own server code, for what a page cannot do (keep a secret, take a webhook, finish a job after the tab closes, run on a schedule): JavaScript under `.private/server/` in the zip, listed in `bundle.json` → `"server"`. The page calls a function by name (`client.server.call`), a route is a URL on the app's address, a schedule is a cron line. The platform runs it; nothing is hosted and the code is never served. Being opened to creators in stages: `server.available` in the bundle report says whether this app can run them. | `check_bundle` → `server`; SDK (`references/sdk.md` → "Server functions") |
 | Per-user files & sync | Each user has a file space per app (`client.files`), and an IndexedDB sync (`client.sync`) mirrors a local database into it. | SDK |
 | Public folder | What the creator keeps under `_public/` in their files for the app is readable by anyone with no token (`client.shared`): a template library, a skill list, any data the creator updates without a new bundle. One writer, many readers; a copy is the reader's own. | SDK |
 | Models | A catalogue of chat, vision, image, speech, transcription, video, embedding and realtime models; the request names the model by its catalogue name. | `list_models` |
@@ -50,7 +51,7 @@ Categories: Creative, Content, Productivity, Marketing, Engineering, Design, Res
    ```
    Sign-in from `http://localhost:<port>` works and calls go through the real gateway. Pick models from `list_models` (exact names). Never put an `rk_` key in app code.
 3. **Build and zip the contents** of the build folder: `cd dist && zip -r ../app.zip .` so `index.html` is at the zip root (zipping the folder itself is the most common mistake). Absolute asset paths work; dot folders are hidden.
-4. **Upload**: `upload_bundle` → `PUT` the zip to `upload_url` (`curl -sS -X PUT -H 'Content-Type: application/zip' --data-binary @app.zip '<upload_url>'`). The PUT response is the bundle report: fix every warning (SDK not loaded, entry not at root, a key in the page). `check_bundle` re-reads it any time.
+4. **Upload**: `upload_bundle` → `PUT` the zip to `upload_url` (`curl -sS -X PUT -H 'Content-Type: application/zip' --data-binary @app.zip '<upload_url>'`). The PUT response is the bundle report: fix every warning (SDK not loaded, entry not at root, a key in the page). `check_bundle` re-reads it any time. A bundle with server functions also gets `server` in the report: what it declares and what was left out, every handler file that does not load (a syntax error, a missing import), the secrets the code reads that are not set, and `available`. Fix every entry of `server.problems`; when `available` is false the functions will not run for this app yet (`why` says which reason), so tell the user and do not ship a page that depends on them.
 5. **Describe**: `update_app` with `description` (one line, what it does), `long_description` (Markdown: what the user gets, how to use it, what it costs in practice), `category`, `icon_url` (square PNG/SVG, https or data URL).
 6. **Ship**: `update_app` `visibility: "private"` for a link to share, or `"public"` for the library. After `"public"`, `get_review` shows `pending` until a reviewer decides; `rejected` comes with a `review_note` to act on, then set `public` again. Open `url` yourself (or ask the user to) before publishing: a bundle that 404s or shows a blank page will be rejected.
 
@@ -61,6 +62,7 @@ Updates: upload a new bundle or change metadata any time; a public app stays pub
 - `[danger]` tools (`unpublish_app`, `delete_app`) remove something other people may be using. Ask the user first and pass `confirm: true` only after they agree; without the `danger` scope they are refused anyway.
 - Every model call made with the `gateway` scope, and every call the user's app makes, costs real money. Test with short prompts and cheap models; `list_models` gives prices.
 - The key is the user's: one per machine (the `name` distinguishes them), never shared, never written anywhere but the MCP config. Revoke with `revoke_my_key` when asked to disconnect.
+- A secret a server function needs is typed by the user on the app's publish page (`https://www.runapps.ai/dashboard/publish/<app id>`, section Server functions) and read as `ctx.secrets.NAME`. Never put one in the bundle, and do not ask the user to paste one into the chat.
 - Do not invent model names; use `list_models`. An unknown name is a 400, never a silent swap.
 - A private prompt's text must stay private: the gateway never sends it to the browser and tells the model to keep it confidential; it does not screen replies.
 
@@ -69,6 +71,7 @@ Updates: upload a new bundle or change metadata any time; a public app stays pub
 | Task | Read |
 |---|---|
 | Writing the app: sign-in, chat, streaming, images, audio, video, files, sync, private prompts, errors | `references/sdk.md` |
+| Server code for the app: functions the page calls, routes and webhooks on the app's address, schedules, secrets, who pays | `references/sdk.md` → "Server functions" |
 | Web search and reading pages, from code (`client.web`) or by the model (`chat.create({ platformTools })`, an agent's `webTools`) | `references/sdk.md` → "Web search and reading pages" |
 | Exact tool parameters and result shapes | `references/tools.md` |
 | Connecting (full text, always current) | https://www.runapps.ai/agent/setup.md |

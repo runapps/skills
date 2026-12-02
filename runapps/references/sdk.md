@@ -9,7 +9,7 @@ There are two ways to use it:
 
 Both use the base URL `https://www.runapps.ai` and the same OpenAI-compatible API under `/v1`.
 
-**Contents:** [Install](#install) · [Build an app](#build-an-app) · [Publish it](#publish-it) · [From your own code](#from-your-own-code) · [Chat](#chat) · [Agents](#agents) · [Files](#files) · [Models](#models) · [Image, audio, video, embeddings](#image-audio-video-embeddings) · [HTTP API](#http-api) · [Errors](#errors) · [Reference](#reference)
+**Contents:** [Install](#install) · [Build an app](#build-an-app) · [Publish it](#publish-it) · [From your own code](#from-your-own-code) · [Chat](#chat) · [Agents](#agents) · [Files](#files) · [Server functions](#server-functions) · [Models](#models) · [Image, audio, video, embeddings](#image-audio-video-embeddings) · [HTTP API](#http-api) · [Errors](#errors) · [Reference](#reference)
 
 ---
 
@@ -450,6 +450,135 @@ client.apps.onReceive(async (h) => {
 
 Each handoff reaches one tab at a time, even when your app is open in several. `client.apps.waiting()` lists what is waiting without taking it — check it at start to skip a start screen when the app was opened to receive files — and `client.apps.dismiss(id)` drops one.
 
+## Server functions
+
+A frontend cannot keep a secret, cannot be called by another service, and stops when the tab closes. For those cases an app can ship its own server code: JavaScript files in the bundle that the platform runs and never serves. There is nothing to host. A function gets the same client as a page, can call any outside API, and can be reached in three ways: by name from your page, as a URL on your app's address, and on a schedule.
+
+Server functions are being opened to creators in stages. The **Server functions** section of your app's publish page says whether your app has them, and shows everything below for the bundle you uploaded.
+
+**Declare them.** Put the code under `.private/server/` and list what it offers in `bundle.json` at the root of the zip:
+
+```json
+{
+  "server": {
+    "functions": ["score", { "name": "make", "max_cost": 5 }],
+    "routes": [
+      { "path": "/api/*", "fn": "api" },
+      { "path": "/p/:id", "fn": "page", "auth": "none" },
+      { "path": "/hook/stripe", "fn": "stripe", "auth": "none", "budget": 0.05 }
+    ],
+    "schedules": [{ "cron": "0 9 * * *", "fn": "daily" }],
+    "daily_budget": 5
+  }
+}
+```
+
+Every `fn` is a file name under `.private/server/` without `.js`; its default export is the handler. A file that is not listed can only be imported by the others.
+
+**Write one.** All three entries use the same kind of function:
+
+```js
+// .private/server/score.js
+import { rules } from "./lib/rules.js";
+
+export default async function (req, ctx) {
+  const reply = await ctx.client.chat.create({
+    prompt: { id: "score" },                                  // a private prompt, as from a page
+    messages: [{ role: "user", content: req.body.text }],
+  });
+  const rate = await fetch("https://api.example.com/rate", {
+    headers: { Authorization: "Bearer " + ctx.secrets.RATE_KEY },
+  }).then((r) => r.json());
+  await ctx.client.files.putString("scores/last.json", JSON.stringify({ rate }));
+  return { score: rules(reply.choices[0].message.content), rate };
+}
+```
+
+| `req` | |
+|---|---|
+| `body` | A call: the `data` the page passed. A route: the request body, parsed when it is JSON, else a string. A schedule: `{ cron, scheduled_at }`. Up to 256 KB. |
+| `rawBody` | A route's body as it arrived (a string). Verify a webhook signature against this, not against `body`. A body that is not text arrives as `bodyBase64`. |
+| `method`, `path`, `params`, `query`, `search`, `headers`, `ip` | A route's request. `params` holds the `:name` parts of the path. `Cookie` and `Authorization` are not passed on. |
+
+| `ctx` | |
+|---|---|
+| `client` | The SDK, already signed in as whoever this run is for (see the table below). |
+| `user` | `{ id, name }`, or `null` for an anonymous route request. |
+| `trigger` | `"call"`, `"route"` or `"schedule"`. |
+| `isCreator` | Whether the caller is the app's creator. |
+| `secrets` | The secrets you set on the publish page: `ctx.secrets.RATE_KEY`. |
+| `progress(value)` | Reports progress (any JSON value); the page's `onProgress` receives the latest. |
+
+`console.log` goes to the call's log, which only you see: on the publish page, and in your own calls (`onLogs`, and `logs` on a thrown error).
+
+**Call it from your page.**
+
+```ts
+const r = await client.server.call("score", { text });        // JSON in, JSON out
+
+// A long job. With a key, calling again after a reload attaches to the run
+// in progress instead of starting (and paying for) another.
+const film = await client.server.call("make", { idea }, {
+  key: "make:" + projectId,
+  onProgress: (p) => show(p),                                  // what the function passed to ctx.progress()
+});
+
+const calls = await client.server.running();                   // this user's running calls in this app
+await client.server.cancel(calls[0].id);
+```
+
+A call may run for up to two hours. `call` waits through that with short requests, so a video that takes forty minutes is still one `await`, in the function and in the page. A failed call throws `ServerFunctionError` with a `code`: `error` (the function threw; `message` is its message), `timeout`, `cancelled`, `limit_…`, `load` (the file does not load), `not_json`, or `call_lost` (the platform restarted the runner; decide whether to call again).
+
+**Routes** are URLs on your app's own address, matched in the order declared, before static files. `:name` matches one segment and a final `*` the rest. A route returns anything:
+
+```js
+return { ok: true };                                                        // JSON
+return new Response(html, { headers: { "Content-Type": "text/html" } });   // your own type; a string or a Uint8Array, up to 4 MB
+return fetch(url, { headers: { Range: req.headers.range } });              // passed through: the bytes never enter your function
+return Response.redirect(await ctx.client.files.url("out/film.mp4"), 302); // a large file: let the file host serve it
+```
+
+```ts
+const res = await client.server.fetch("/api/export?id=1");     // sends the user's token when the page has one
+const res2 = await client.server.fetch("/api/me", { auth: true });   // signs the user in first
+```
+
+Who the request is comes only from `Authorization: Bearer <the user's token for this app>`, which `client.server.fetch` sends. There are no cookies on an app's address, so another site cannot act as your user. `auth` is `"optional"` (the default: a request without a valid token is anonymous), `"required"` (401 without one) or `"none"` (always anonymous). A plain `<img src>`, `<a href>` or a webhook carries no token, so those routes are anonymous. Other sites may call a route only when it says `"cors": "*"`. A route answers within 60 seconds (30 when anonymous); use a call for longer work.
+
+A **webhook** is a route with `"auth": "none"`. Check the sender yourself with `req.rawBody`, the signature header and `crypto.subtle` (SHA-256 and HMAC are there).
+
+**Schedules** are cron expressions in UTC, at least five minutes apart, up to ten per app. A schedule runs once for the app, not once per user, and never because someone opened the app. To show its result to everyone, write it to your [public folder](#public-folder) and read it with `client.shared`. After five failures in a row a schedule is paused and you get an email; resume it on the publish page, or upload a new bundle.
+
+**Who pays.**
+
+| Entry | `ctx.client` acts as | Paid by |
+|---|---|---|
+| A call, or a route request with the user's token | That user | The user, exactly as if the page had made the same requests. Your creator fee applies. |
+| A schedule | You | You. No fee. |
+| An anonymous route request, route has a `budget` | You | You, up to `budget` dollars per request (at most $1). |
+| An anonymous route request, no `budget` | Nobody | Nothing that needs an account works: those requests fail with a 401. `client.shared` and outside `fetch` still work. |
+
+Running a function is free; only what it uses is charged (models, platform tools, file writes past the free allowance). A call may spend up to `max_cost` dollars (2 by default, 20 at most). Everything you pay for, schedules and anonymous routes together, stops at `daily_budget` dollars per UTC day (2 by default, 50 at most), so a stranger hammering a public route cannot spend more than that.
+
+**The client inside a function** has `chat`, `image`, `video`, `audio`, `embeddings`, `files`, `models`, `tools`, `web`, `shared` and `assets`. Three things differ from a page:
+
+- **Media comes as links, not bytes.** An image (`data[0].url`), a speech clip (`result.url`; there is no `result.data` in a function) or a finished video (`video_url`) reaches the function as a link. Keep it with `client.files.putFromURL(path, link)`, or return `fetch(link)` from a route; `(await fetch(link)).arrayBuffer()` reads it when the function really needs the bytes (4 MB at most). Model results are temporary, and a link the platform gave a function means nothing once the call has ended.
+- **Waiting costs nothing.** `client.video.wait(id)` and the async image and audio calls are one `await`, however long they take.
+- **`chat.stream` arrives whole**, not token by token. To stream a model's reply to a page, return the request itself from a route: `return fetch("/v1/chat/completions", { method: "POST", body: JSON.stringify({ ...body, stream: true }) })`. The page then gets each event as the model writes it.
+
+`fetch` with a path (`/v1/…`) is a platform request as the same identity. With a full URL it is an outside request; private network addresses are refused.
+
+**Secrets.** Keys for outside services go on the publish page, under Server functions → Secrets, and are read as `ctx.secrets.NAME`. They can be replaced or removed there but never read back, changing one needs no upload, and a secret's value is masked if it appears in a log. Up to 20 per app.
+
+**How it runs, and what that asks of your code.** A call is not a process that sleeps through its waits. Each time something it awaited arrives, the platform runs your handler again from the top and replays the results it already has, in the order they came. So:
+
+- **Take the same path every time.** The clock moves only when a result arrives (`Date.now()` is constant between two `await`s), and `Math.random()` and `crypto.randomUUID()` give the same sequence within a call. Do not branch on anything else.
+- **Keep computing short.** The engine is a small JavaScript interpreter, tens of times slower than a browser: fine for glue, parsing and scoring, not for heavy work. One stretch of computing between two `await`s may take a second, a call 60 seconds in all. Waiting does not count.
+- **Nothing lives between calls.** No globals carried over, no database. Keep state in files.
+- **ES modules only.** Import other files under `.private/server/` by relative path. There is no `require` and no npm; bundle a dependency into a file if you need it. `setTimeout` exists, `setInterval` does not. All server code together is at most 256 KB.
+
+**Trying it.** Server code runs from the uploaded bundle, so to try a change, upload the zip again; a draft or private app is enough. Your local dev page can call it (`new RunApps({ project: "<slug>" })`), and a personal key works too: `POST /v1/p/<slug>/fn/run/<name>` with `{"data": …}`, or a route with `curl -H "Authorization: Bearer rk_…" https://<slug>.runapps.dev/api/…`. The publish page lists what the bundle declares, what was left out and why, and the recent calls with their logs. An agent's `check_bundle` reports the same and also loads every handler file, so a syntax error or a missing import shows before a user meets it.
+
 ## Sync
 
 RunApps Sync keeps the data an app stores in IndexedDB on every device the user signs in on, with no code for it. The SDK observes the databases the app opens, pushes committed writes a few seconds later, pulls other devices' changes whenever the page is opened, focused or comes back online, and shows the state on the badge. It is **on by default** in an app on RunApps (browser sign-in mode) and off for personal keys and Node.
@@ -460,7 +589,7 @@ new RunApps({ sync: false });                       // off
 new RunApps({ sync: { databases: ["notes"], exclude: ["notes/thumbnails"] } });
 ```
 
-The app keeps using IndexedDB as before, directly or through Dexie, idb, idb-keyval and the like. The first `indexedDB.open` of a database on a new device waits (up to 5 s) for the user's data to arrive, so the first read already sees it.
+The app keeps using IndexedDB as before, directly or through Dexie, idb, idb-keyval and the like. The first `indexedDB.open` of a database on a new device waits (up to 5 s) for the user's data to arrive, so the first read already sees it. A larger download goes on after that: the state is `"syncing"` until it lands, `db:change` then names what arrived, and `lastSyncedAt` stays unset until the first whole sync — show "syncing", not an empty list, while a store is empty and `lastSyncedAt` is unset.
 
 When it runs: on page load, when a database is opened, when the page is focused, shown again or back online, and every minute while it is visible; a write goes up about 2.5 s after it commits, and at once when the page is hidden or left (the write on `pagehide` uses `keepalive` so it can finish after the tab closes; one the browser drops waits in the device's log and goes up the next time the app is opened there). A reload never loses a write: pending changes are kept in IndexedDB and pushed on the next load, and a write whose tab closed in the instant between its commit and the log is found and logged again.
 
@@ -508,7 +637,7 @@ const tts = await client.models.default("text_to_speech");
 const pick = defaultModel(video, "video_generation");        // same, from a list you already have
 ```
 
-`client.models.list()` and `GET /v1/models` need no key or sign-in, so an app can show its model choices before the user signs in. Leave `model` out of a request and the gateway uses the user's own preferred model, else this default; `is_default` tells an app which one that is, so it can preselect it. Prices are in pips, where 1 USD is 10,000 pips: token prices per million tokens, `fixed_cost` per image, second or call. A video model priced by resolution (Seedance) also lists `fixed_cost_by_resolution`, a second at each resolution; 1080p costs about 2.5× 720p. Each model carries `capability_tags`, such as `t2v`, `i2v`, `voice_clone` or `timestamps`; filter with `hasCapabilityTag`. Chat models list `input_modalities`; check with `acceptsModality`. Every model describes its accepted options through `getOptionsSchema(model)`: fields, bounds, enums, cross-field rules, and a catalogue of voices or emotions. `validateRequest(schema, body)` returns every problem at once for a form to show. Live prices are also on the [pricing page](https://www.runapps.ai/pricing).
+`client.models.list()` and `GET /v1/models` need no key or sign-in, so an app can show its model choices before the user signs in. A client that already holds a token (signed in, or given a key) sends it along, never starting a sign-in for it, and then also gets any model the platform has opened to that user only. Leave `model` out of a request and the gateway uses the user's own preferred model, else this default; `is_default` tells an app which one that is, so it can preselect it. Prices are in pips, where 1 USD is 10,000 pips: token prices per million tokens, `fixed_cost` per image, second or call. A video model priced by resolution (Seedance) also lists `fixed_cost_by_resolution`, a second at each resolution; 1080p costs about 2.5× 720p. Each model carries `capability_tags`, such as `t2v`, `i2v`, `voice_clone` or `timestamps`; filter with `hasCapabilityTag`. Chat models list `input_modalities`; check with `acceptsModality`. A chat model also lists `score`, its [Artificial Analysis Intelligence Index](https://artificialanalysis.ai/) (0–100, higher is stronger; v5.0.1, read 2026-11-19), to weigh against its price; models the index doesn't cover have none. Every model describes its accepted options through `getOptionsSchema(model)`: fields, bounds, enums, cross-field rules, and a catalogue of voices or emotions. `validateRequest(schema, body)` returns every problem at once for a form to show. Live prices are also on the [pricing page](https://www.runapps.ai/pricing).
 
 ## Image, audio, video, embeddings
 
@@ -520,7 +649,13 @@ const img = await client.image.generate("MiniMax Image-01", {
   reference_image_urls: ["https://…"],
 });
 await client.image.edit("GPT Image", { image: { data: bytes, filename: "photo.png" }, prompt: "add a party hat" });
-// generateAsync, or submitGenerate + getAsyncStatus, for jobs longer than about 100 s
+// generateAsync, or submitGenerate + getAsyncStatus, for jobs longer than about 100 s.
+// onProgress gets { progress (0-100, 0 = unknown), eta_s?, stage? } whenever they change.
+// Every async poll (images, audio, video.wait) retries network errors, 5xx and 429 up to 5 times
+// or 60 s; the submit is never retried. If it gives up, err.jobId names the job, still running.
+const big = await client.image.generateAsync("Qwen-Image 2.1", { prompt: "a lighthouse at dusk", resolution: "2K" }, {
+  onProgress: ({ progress, eta_s, stage }) => console.log(progress, eta_s, stage), // 37 61 "denoising, step 14 of 40"
+});
 
 // Upscale (tag "upscale"): no prompt; variant and scale pick the model and size.
 const hd = await client.image.generateAsync("Topaz Upscale", {
@@ -636,6 +771,29 @@ const { usage } = await session.close();    // end of audio: the last sentence s
 
 Transcription events follow OpenAI's Realtime API: `delta` is only the newly recognised text, so OpenAI-style code that appends deltas works unchanged; `transcript` on each delta is the sentence so far (the recognizer may revise earlier words: `transcript` shows the revision, while `delta` only ever carries text past what earlier deltas delivered, so appended text keeps up but may hold a few stale characters), and `completed.transcript` is the final sentence (`text` holds the same, for older code). `session.created` reports `session.mode === "transcription"` for these models. For a finished recording, `client.audio.transcribe()` is simpler. Runnable examples: [`examples/realtime-transcribe.html`](examples/realtime-transcribe.html) (live captions from the microphone) and [`examples/realtime-transcribe.mjs`](examples/realtime-transcribe.mjs) (stream a recording from Node).
 
+### Streaming text-to-speech
+
+With a streaming TTS model such as `"Doubao TTS 2.0 Streaming"` the session goes the other way: send text while it is still being written — an LLM's reply, token by token — and the speech starts with the first words. The model finds the sentences itself, so the text can come in pieces of any size. Billed per character.
+
+```ts
+const tts = await client.realtime.connect({
+  model: "Doubao TTS 2.0 Streaming",
+  session: { voice: "zh_female_vv_uranus_bigtts", speed: 1.2, instructions: "用开心的语气说" }, // all optional
+});
+tts.on("response.output_audio.delta", (e) => play(base64ToBytes(e.delta)));         // 24 kHz PCM16 mono
+tts.on("response.output_audio_transcript.delta", (e) => showCaption(e.delta));       // the sentence being spoken
+
+// Speak a chat reply as it streams: speak() reads the chunks' delta.content.
+const reply = await tts.speak(client.chat.stream({ model: "DeepSeek", messages }));
+reply.status;            // "completed", or "cancelled" after tts.cancelResponse()
+reply.usage.characters;  // what this reply was billed for
+
+await tts.speak("还有别的问题吗？");   // a plain string works too; the session stays open between replies
+const { usage } = await tts.close();
+```
+
+`speak()` resolves once the reply's audio has all been sent; calls made while one is still speaking queue behind it. `cancelResponse()` stops the reply now (barge-in), drops the queued ones and stops reading the chat stream. To show the text as well, iterate the chat stream yourself and pass each piece to `tts.appendText()`, then `tts.commitText()` at the end. Japanese and other languages besides Chinese and English need `language` (e.g. `"ja"`) in the session. `session.voice` is also accepted by `"Doubao Realtime Voice"`, so one session object picks the voice for both. `session.created` reports `session.mode === "tts"`. For a whole text at once, `client.audio.speech()` with `"Doubao TTS 2.0"` is simpler. Runnable examples: [`examples/realtime-tts.html`](examples/realtime-tts.html) (chat reply spoken in the browser as it streams) and [`examples/realtime-tts.mjs`](examples/realtime-tts.mjs) (from Node, saved as WAV).
+
 Without the SDK, open a WebSocket to `wss://www.runapps.ai/v1/realtime?model=<name>[&max_cost=<USD>]` with `Authorization: Bearer <key>`, or from a browser with the subprotocols `["realtime", "runapps-key.<key>"]`. The last frame before the server closes is `{"type":"gateway.usage","usage":{…,"total_cost":…}}`.
 
 ## HTTP API
@@ -650,7 +808,7 @@ Base URL `https://www.runapps.ai`. Send `Authorization: Bearer <key or app token
 | `POST /v1/images/edits` | Edit an image |
 | `POST /v1/audio/speech` | Text to speech |
 | `POST /v1/audio/transcriptions` | Speech to text (a `file`, or a public `url`) |
-| `GET /v1/realtime` (WebSocket) | Realtime voice session, or streaming speech recognition |
+| `GET /v1/realtime` (WebSocket) | Realtime voice session, streaming speech recognition, or streaming text-to-speech |
 | `GET /v1/audio/voices` | Voices for a speech model |
 | `POST /v1/videos/generations` | Start a video job |
 | `GET /v1/videos/generations/<id>` | Job status |
@@ -720,12 +878,13 @@ Every call takes `{ signal }` for cancellation.
 | `client.files` | `put`, `putString`, `putFromURL`, `get`, `read`, `readJSON`, `stat`, `exists`, `list`, `del`, `deleteMany`, `move`, `copy`, `batch` |
 | `client.image` | `generate`, `edit`, `generateAsync`, `submitGenerate`, `getAsyncStatus` |
 | `client.audio` | `speech`, `speechAsync`, `transcribe`, `transcribeAsync` |
-| `client.realtime` | `connect` → session: `on`, `send`, `appendAudio`, `commitAudio`, `mute`, `unmute`, `say`, `cancelResponse`, `update`, `sendFunctionResult`, `close`, `closed` |
+| `client.realtime` | `connect` → session: `on`, `send`, `appendAudio`, `commitAudio`, `mute`, `unmute`, `say`, `cancelResponse`, `update`, `sendFunctionResult`, `appendText`, `commitText`, `speak`, `close`, `closed` |
 | `client.video` | `generate`, `getStatus`, `wait`, `getContent` |
 | `client.embeddings` | `create` |
 | `client.tools` | `list`, `definitions`, `call`, `runCalls` |
 | `client.web` | `search`, `fetch` |
 | `client.shared` | `list`, `get`, `text`, `json`, `url`, `copy`, `canPublish`, `put`, `remove`, `of` |
+| `client.server` | `call` (options `key`, `onProgress`, `onLogs`), `running`, `cancel`, `fetch`, `url` |
 | `client.apps` | `receivers`, `send`, `onReceive` (→ `importTo`, `blob`, `fromApp`; option `confirm`), `waiting`, `dismiss`, `sendButton`, `offer`, `watchDownloads` |
 
 Browser sign-in: `client.signIn()`, `client.signOut()`, `client.user`, `client.auth`.

@@ -32,6 +32,18 @@ No arguments. Returns an array of
 ```
 Warnings worth fixing before publishing: entry not at the zip root, SDK not loaded, an API key in the page.
 
+A bundle with server functions (`.private/server/` + `"server"` in `bundle.json`) has one more key:
+```json
+{"server": {"available": true, "why": "…only when available is false…",
+  "functions": [{"name": "score"}], "routes": [{"path": "/api/*", "fn": "api", "auth": "optional"}],
+  "schedules": [{"cron": "0 9 * * *", "fn": "daily"}], "daily_budget": 5,
+  "files": [".private/server/score.js"], "code_bytes": 2568,
+  "load_check": "3 of 3 handler files load",
+  "secrets_set": ["RATE_KEY"], "secrets_missing": ["OTHER_KEY"],
+  "problems": ["…"]}}
+```
+`problems` lists what to fix: a declared entry that was left out and why, a handler file that does not load (syntax error, missing import, no default export; files are loaded, never run), a secret the code reads by name that the user has not set on the publish page. `available: false` means the functions will not run for this app (`why`: switched off on the platform, not open to this account yet, or switched off for the app); the rest of the bundle works as usual.
+
 ### `list_models` — scope `read`
 `{"capability": "text|vision|image_generation|image_edit|text_to_speech|speech_to_text|video_generation|embedding|realtime"}` (optional). Each row: `name` (use verbatim as `model`), `capability`, `provider`, and either `usd_per_mtok_in` / `usd_per_mtok_out` or `usd_per_call`.
 
