@@ -355,6 +355,59 @@ try {
 
 Paths are at most 900 bytes, and a single file is at most 200 MB.
 
+### Links that let others in: file tokens
+
+`files.url` lets someone read one file. `files.sign` with `rules` signs a token for any part of the signed-in user's files in this app: what to read, what to add, what to change. Whoever holds the token needs no account. What they write lands in **this user's** files and counts as this user's storage, so an app can hand out a link to collect uploads, answers or sign-ups, and the results come back to the person who shared it.
+
+```ts
+// A drop box: anyone with the link can add files under inbox/, nothing else.
+const t = await client.files.sign({
+  rules: [{ create: "inbox/" }],
+  expiresIn: 7 * 86400,                     // seconds; a plain token lasts at most 7 days
+  label: "class-7b",
+});
+t.token;       // "t2.…", a few hundred characters
+t.url;         // https://files.runapps.ai/f/t2.…
+
+// Whoever holds it, with no SDK and no sign-in:
+await fetch(`${t.url}/inbox/${crypto.randomUUID()}.jpg`, {
+  method: "PUT", headers: { "Content-Type": "image/jpeg" }, body: photo,
+});
+```
+
+| Rule | Allows |
+|---|---|
+| `{ read: "a.json" }` | Reading the file. With a folder (`"docs/"`), every file below it, and listing it: `GET <url>/docs/?list` |
+| `{ create: "inbox/" }` | Writing **new** files only; one that exists answers 409. Two people can never overwrite each other |
+| `{ write: "count.json" }` | Writing and overwriting; implies read and create. Send `If-Match: <etag>` to update safely (412 when it changed) |
+| `{ remove: "inbox/" }` | Deleting |
+
+A path ending in `/` is a folder and covers everything below it; any other path is that one file. Up to 8 rules per token. `_public/` cannot be named, and `..` is refused. Anything outside the rules answers 403 `token_not_allowed`.
+
+The token is the whole permission: the platform keeps no copy, and checks it by its signature. So:
+
+- **Keep it in the user's own files** if the app must show the link again (`settings/links/<id>.json`). Never in `_public/`.
+- **It ends** when it expires, or when the user removes the app, or chooses **Revoke links** on the app's tile on the RunApps home screen, which ends every token they signed for this app. A single token cannot be revoked; delete or rename what it points at instead.
+- **It is rate-limited**: `limits.perMinute`, 120 requests a minute by default, 600 at most (429 past it). A server token also has `limits.concurrent` (10 at once by default, 20 at most) and 30 requests a minute from one address. Check usage with `client.files.tokenStats(t.id)`.
+
+**Server tokens.** A plain token lets the holder do anything its rules allow, in any order, as often as the limits permit. When the app must decide what is acceptable (validate an answer, allow one submission per person, check a password, cap the total), sign with `server: true` and let a [server function](#server-functions) do the writing. A server token is refused everywhere except inside your app's own server functions, so a link can carry it safely; it may also live until revoked (`expiresIn` left out or 0).
+
+```ts
+const t = await client.files.sign({
+  server: true,
+  label: linkId,                                   // ctx.token.label in the function
+  rules: [
+    { read: `forms/${formId}.json` },
+    { create: `answers/${formId}/` },
+    { write: `counts/${formId}.json` },
+  ],
+  limits: { perMinute: 600, concurrent: 20 },
+});
+const link = `https://${location.host}/answer.html#${linkId}/${t.token}`;
+```
+
+See [Routes with a file token](#routes-with-a-file-token) for the other half.
+
 ## Public folder
 
 Each app has one folder that anyone can read, with no token and no sign-in: what its creator keeps under `_public/`. Use it for what you want to give every user and keep updating without uploading a new bundle: templates, presets, skills, data. The structure is yours; the platform only stores files.
@@ -508,6 +561,7 @@ export default async function (req, ctx) {
 | `isCreator` | Whether the caller is the app's creator. |
 | `secrets` | The secrets you set on the publish page: `ctx.secrets.RATE_KEY`. |
 | `progress(value)` | Reports progress (any JSON value); the page's `onProgress` receives the latest. |
+| `token`, `files` | On a route declared `"auth": "token"`: the request's file token (`{ id, label, expiresAt, rules }`) and the files it opens. See [Routes with a file token](#routes-with-a-file-token). |
 
 `console.log` goes to the call's log, which only you see: on the publish page, and in your own calls (`onLogs`, and `logs` on a thrown error).
 
@@ -543,7 +597,60 @@ const res = await client.server.fetch("/api/export?id=1");     // sends the user
 const res2 = await client.server.fetch("/api/me", { auth: true });   // signs the user in first
 ```
 
-Who the request is comes only from `Authorization: Bearer <the user's token for this app>`, which `client.server.fetch` sends. There are no cookies on an app's address, so another site cannot act as your user. `auth` is `"optional"` (the default: a request without a valid token is anonymous), `"required"` (401 without one) or `"none"` (always anonymous). A plain `<img src>`, `<a href>` or a webhook carries no token, so those routes are anonymous. Other sites may call a route only when it says `"cors": "*"`. A route answers within 60 seconds (30 when anonymous); use a call for longer work.
+Who the request is comes only from `Authorization: Bearer <the user's token for this app>`, which `client.server.fetch` sends. There are no cookies on an app's address, so another site cannot act as your user. `auth` is `"optional"` (the default: a request without a valid token is anonymous), `"required"` (401 without one), `"none"` (always anonymous) or `"token"` (a file token; [below](#routes-with-a-file-token)). A plain `<img src>`, `<a href>` or a webhook carries no token, so those routes are anonymous. Other sites may call a route only when it says `"cors": "*"`. A route answers within 60 seconds (30 when anonymous); use a call for longer work.
+
+#### Routes with a file token
+
+A route declared `"auth": "token"` is for people without an account who hold a link a user made with `client.files.sign({ server: true, … })`. The page sends the token in the `X-RunApps-Token` header. The platform checks it before your code runs: a missing, altered, expired or revoked token (401 `token_required` / `bad_token`, 410 `token_expired` / `token_revoked`), a token of another app, a plain (non-server) token, or one over its rate (`perMinute`, `concurrent`, 30 a minute from one address: 429) never reaches the function. So a flood of bad requests costs your app nothing.
+
+```json
+{ "server": { "routes": [
+  { "path": "/api/answer/:link", "fn": "answer", "auth": "token" }
+] } }
+```
+
+```js
+// .private/server/answer.js
+export default async function (req, ctx) {
+  // The token was signed for one link; refuse it on any other.
+  if (ctx.token.label !== req.params.link) return new Response("not found", { status: 404 });
+  const form = await ctx.files.json(`forms/${formId(ctx)}.json`);       // null when missing
+  const answer = typeof req.body === "string" ? JSON.parse(req.body) : req.body;
+  if (!valid(form, answer)) return Response.json({ error: "invalid" }, { status: 422 });
+  try {
+    // create-only: the browser's id as the name means one answer per browser
+    await ctx.files.putJSON(`answers/${form.id}/${answer.browser}.json`, answer, { ifNoneMatch: true });
+  } catch (e) {
+    if (e.status === 409) return Response.json({ error: "already_submitted" }, { status: 409 });
+    throw e;
+  }
+  return { ok: true };
+}
+```
+
+```ts
+// The answer page, opened from the link (no sign-in):
+const [link, token] = location.hash.slice(1).split("/");
+await fetch(`/api/answer/${link}`, {
+  method: "POST",
+  headers: { "X-RunApps-Token": token, "Content-Type": "application/json" },
+  body: JSON.stringify(answer),
+});
+// or, with the SDK loaded: client.server.fetch(`/api/answer/${link}`, { method: "POST", token, body })
+```
+
+`ctx.files` reaches the **signer's** files, only where the token's rules allow (403 `token_not_allowed` elsewhere):
+
+| `ctx.files` | |
+|---|---|
+| `read(path)` | `{ text, etag, contentType }`, or `null` when there is no such file |
+| `text(path)`, `json(path)` | The content, or `null` |
+| `exists(path)`, `stat(path)` | `true`/`false`; `{ size, etag, contentType }` or `null` |
+| `put(path, data, opts)`, `putString`, `putJSON` | Write. `opts`: `contentType`, `ifMatch: etag` (412 when it changed), `ifNoneMatch: true` (409 when it exists) |
+| `remove(path)` | Delete |
+| `list(folder, { cursor, limit })` | `{ files: [{ path, size, etag, … }], next_cursor }` |
+
+A failure throws a `FileError` with `status`, `code` and, on a 412, the current `etag`. A counter that many people bump is a read and an `ifMatch` write, retried on 412. The token itself never enters the sandbox, and the function cannot make the token do more than its rules. `ctx.user` is `null` and `ctx.client` cannot spend unless the route has a `budget`; the token's writes are the signer's storage, not yours. The platform also limits each address to 20 requests a second per app.
 
 A **webhook** is a route with `"auth": "none"`. Check the sender yourself with `req.rawBody`, the signature header and `crypto.subtle` (SHA-256 and HMAC are there).
 
@@ -624,6 +731,41 @@ Keep in mind:
 - Writes made inside a Web Worker are not observed.
 - The badge shows the state: blue pulse while syncing, amber when offline or retrying, and the popover lists pending changes and the last sync time.
 
+## Keeping the screen on
+
+A phone that locks its screen suspends the page: a streaming reply is cut off where it was (and billed for what it had produced), a realtime voice session closes, an upload stops. So while the app is doing such work the SDK holds a screen wake lock, and lets it go a minute after the last of it ended. It is **on by default** wherever the browser has the Screen Wake Lock API (Chrome and Edge 84+, Safari 16.4+, Firefox 126+); elsewhere, and when the device refuses (power saving), nothing changes.
+
+```ts
+const client = new RunApps();                              // on
+new RunApps({ keepAwake: false });                         // off
+new RunApps({ keepAwake: { graceMs: 30_000, maxWaitMs: 120_000 } });
+new RunApps({ keepAwake: { auto: false } });               // only what the app holds itself
+```
+
+What keeps the screen on:
+
+| While | For how long |
+|---|---|
+| a reply streams (`chat.stream`, every round of a tool loop), a realtime session is open | until it ends |
+| any other model or tool call runs, `generateAsync` / `editAsync` / `speechAsync` / `transcribeAsync` wait for their job | until it ends, at most `maxWaitMs` (5 min) after it began or the user last touched the page |
+| a job is polled (`video.wait` / `getStatus`, `image.waitGenerate` / `waitEdit` / `getAsyncStatus` / `getAsyncEditStatus`, `audio.waitSpeech` / `getSpeechStatus` / `waitTranscribe` / `getTranscribeStatus`) | 30 s per poll, under the same limit |
+| a file call is still running after 2 s (an upload) | until it ends |
+| the app holds it: `client.keepAwake.hold()` | until released |
+
+After the last of these the screen stays on for `graceMs` (1 min) more, which covers the pause between an agent's rounds and leaves time to read the answer; file calls get no such minute, so an app that saves by itself still lets the phone sleep. The five-minute limit is there because a job runs on the gateway whether the screen is on or not — a locked phone only shows the result later — and a touch or a key starts it again.
+
+For work of the app's own that must not be interrupted (an export, a long computation in the page):
+
+```ts
+const release = client.keepAwake.hold();        // or hold({ maxMs: 600_000 })
+try { await exportVideo(); } finally { release(); }
+
+client.keepAwake.supported;  // can this browser keep the screen on
+client.keepAwake.active;     // is it being kept on now
+```
+
+What it cannot do: a page in the background loses the lock (the SDK asks again when the page is shown, if work is still going on), and nothing stops the user from locking the phone or switching apps. For work that must survive that, use an async job and keep its id (`submitGenerate` + `waitGenerate`, `submitSpeech` + `waitSpeech`, `video.generate` + `wait`, …; see below), or a [server function](#server-functions).
+
 ## Models
 
 ```ts
@@ -637,7 +779,7 @@ const tts = await client.models.default("text_to_speech");
 const pick = defaultModel(video, "video_generation");        // same, from a list you already have
 ```
 
-`client.models.list()` and `GET /v1/models` need no key or sign-in, so an app can show its model choices before the user signs in. A client that already holds a token (signed in, or given a key) sends it along, never starting a sign-in for it, and then also gets any model the platform has opened to that user only. Leave `model` out of a request and the gateway uses the user's own preferred model, else this default; `is_default` tells an app which one that is, so it can preselect it. Prices are in pips, where 1 USD is 10,000 pips: token prices per million tokens, `fixed_cost` per image, second or call. A video model priced by resolution (Seedance) also lists `fixed_cost_by_resolution`, a second at each resolution; 1080p costs about 2.5× 720p. Each model carries `capability_tags`, such as `t2v`, `i2v`, `voice_clone` or `timestamps`; filter with `hasCapabilityTag`. Chat models list `input_modalities`; check with `acceptsModality`. A chat model also lists `score`, its [Artificial Analysis Intelligence Index](https://artificialanalysis.ai/) (0–100, higher is stronger; v5.0.1, read 2026-11-19), to weigh against its price; models the index doesn't cover have none. Every model describes the request it takes in `input_schema`, a JSON Schema (2020-12) with a few `x-` extensions: fields, bounds, enums, cross-field rules (each with its message), which media goes where, and a catalogue of voices or emotions (`x-catalog`). The format, the extensions and the old → new mapping are in [docs/input-schema.md](https://github.com/runapps/sdk-js/blob/main/docs/input-schema.md). `validateRequest(model, body)` returns every problem at once for a form to show; it also takes an `input_schema`, or any part of one such as `{ allOf: [rule] }` (an object without `inputs` / `constraints` / `catalog` is read as JSON Schema). `options.inputs` / `options.constraints` and `getOptionsSchema(model)` are the deprecated older form of the same thing, leaving `/v1/models` no earlier than 2027-03-01. Live prices are also on the [pricing page](https://www.runapps.ai/pricing).
+`client.models.list()` and `GET /v1/models` need no key or sign-in, so an app can show its model choices before the user signs in. A client that already holds a token (signed in, or given a key) sends it along, never starting a sign-in for it, and then also gets any model the platform has opened to that user only. Leave `model` out of a request and the gateway uses the user's own preferred model, else this default; `is_default` tells an app which one that is, so it can preselect it. Prices are in pips, where 1 USD is 10,000 pips: token prices per million tokens, `fixed_cost` per image, second or call. A video model priced by resolution (Seedance) also lists `fixed_cost_by_resolution`, a second at each resolution; 1080p costs about 2.5× 720p. Each model carries `capability_tags`, such as `t2v`, `i2v`, `voice_clone` or `timestamps`; filter with `hasCapabilityTag`. Chat models list `input_modalities`; check with `acceptsModality`. A chat model also lists `score`, its [Artificial Analysis Intelligence Index](https://artificialanalysis.ai/) (0–100, higher is stronger; v5.0.1, read 2026-11-19), to weigh against its price; models the index doesn't cover have none. Every model describes the request it takes in `input_schema`, a JSON Schema (2020-12) with a few `x-` extensions: fields, bounds, enums, cross-field rules (each with its message), which media goes where, and a catalogue of voices or emotions (`x-catalog`). The format, the extensions and the old → new mapping are in [docs/input-schema.md](docs/input-schema.md). `validateRequest(model, body)` returns every problem at once for a form to show; it also takes an `input_schema`, or any part of one such as `{ allOf: [rule] }` (an object without `inputs` / `constraints` / `catalog` is read as JSON Schema). `options.inputs` / `options.constraints` and `getOptionsSchema(model)` are the deprecated older form of the same thing, leaving `/v1/models` no earlier than 2027-03-01. Live prices are also on the [pricing page](https://www.runapps.ai/pricing).
 
 ```ts
 validateRequest(model, { prompt, last_frame_url, duration: 20 });
@@ -656,7 +798,9 @@ const mode = pickMode(model, counts);          // or pickMode(model, counts, "ke
 const placed = placeMedia(mode, counts);       // placed.left counts what fits nowhere: tell the user, never drop it
 const fields = placedFields(placed, { image: pictures, video: clips, audio: sounds });
 // Seedance, three pictures: { reference_image_urls: [p0, p1, p2] }; with mode "keyframe", two: { first_frame_url: p0, last_frame_url: p1 }
-// mediaSlots(model) lists every media input; citation(slot, i) is how the prompt names item i ("image 2", "<IMAGE_0>").
+// In the prompt, name a reference as @图片N / @imageN (@视频N, @音频N): the N-th item of the reference array, from 1.
+// The gateway rewrites it into the model's own syntax ("<IMAGE_0>" on Grok, "Image 1" on Wan), so one prompt runs on any model.
+// mediaSlots(model) lists every media input; citation(slot, i) gives that own syntax, if you want to show it.
 ```
 
 ## Image, audio, video, embeddings
@@ -669,7 +813,9 @@ const img = await client.image.generate("MiniMax Image-01", {
   reference_image_urls: ["https://…"],
 });
 await client.image.edit("GPT Image", { image: { data: bytes, filename: "photo.png" }, prompt: "add a party hat" });
-// generateAsync, or submitGenerate + getAsyncStatus, for jobs longer than about 100 s.
+// generateAsync / editAsync for jobs longer than about 100 s (they wait as long as the job runs, up to a day).
+// To keep a job across a page reload: submitGenerate / submitEdit → keep job.id → waitGenerate(id) / waitEdit(id).
+// A job outlives a platform restart; one cut off before the model took it ends "failed" (not charged; submit it again).
 // onProgress gets { progress (0-100, 0 = unknown), eta_s?, stage? } whenever they change.
 // Every async poll (images, audio, video.wait) retries network errors, 5xx and 429 up to 5 times
 // or 60 s; the submit is never retried. If it gives up, err.jobId names the job, still running.
@@ -688,7 +834,15 @@ const hd = await client.image.generateAsync("Topaz Upscale", {
 const speech = await client.audio.speech("MiniMax Speech 2.6 HD", { input: "Hello", voice: "English_radiant_girl", emotion: "happy" });
 const text = await client.audio.transcribe("OpenAI/Whisper", { file: { data: audioBytes, filename: "a.mp3" } });
 const fromUrl = await client.audio.transcribeAsync("Doubao ASR 2.0", { url: "https://…/talk.mp3" }); // no upload
-// speechAsync / transcribeAsync for long jobs; voices and emotions are in model.input_schema["x-catalog"]
+// speechAsync / transcribeAsync for long jobs; voices and emotions are in model.input_schema["x-catalog"].
+// result.metadata carries what a model reports beyond the audio (Suno: its takes, lyrics, word timings).
+
+// Any async job across a page reload: submit, keep the id, wait for it later.
+const job = await client.audio.submitSpeech("Suno", { input: "a song about rain", extra: { style: "lo-fi" } });
+localStorage.setItem("song-job", job.id);
+// … after a reload:
+const song = await client.audio.waitSpeech(localStorage.getItem("song-job"));
+// transcriptions: submitTranscribe / waitTranscribe; one poll: getSpeechStatus / getTranscribeStatus.
 
 // Video: always async. quote() prices a call without running it (USD, what the user pays).
 const q = await client.video.quote("Seedance 2.5", { prompt: "a gentle ocean wave", duration: 15, resolution: "720p" });
@@ -854,6 +1008,10 @@ With an app token the routes are under `/v1/files`. With a personal key, put the
 | `POST /v1/files/delete` | `{"prefix"}` or `{"glob"}` deletes many. |
 | `POST /v1/files/put-url` | `{"path", "src_url"}`: the platform downloads the URL into the file. |
 | `POST /v1/files/batch` | `{"ops": [...]}`: up to 64 operations, `put_url`, `del`, `move`, `copy`, `exists`, `stat`. |
+| `POST /v1/files/sign` | `{"paths": [...], "expires_in"}`: read links. With `{"rules": [...], "server", "label", "expires_in", "limits": {"per_minute", "concurrent"}}`: a [file token](#links-that-let-others-in-file-tokens), answered as `{token, id, expires_at, server, url}`. |
+| `GET /v1/file-tokens/<id>/stats` | How often a token was used and refused since the platform started. |
+
+With a plain file token, no key: `GET`, `HEAD`, `PUT` and `DELETE` on `https://files.runapps.ai/f/<token>/<path>`, and `GET …/f/<token>/<folder>/?list&cursor=&limit=`. `PUT` honours `Content-Type`, `If-Match` and `If-None-Match: *`.
 
 A file object has `path`, `size`, `content_type`, `etag`, `last_modified` and `url`.
 
@@ -896,8 +1054,8 @@ Every call takes `{ signal }` for cancellation.
 | `client.chat` | `create`, `stream`, `structured` |
 | `client.models` | `list` |
 | `client.files` | `put`, `putString`, `putFromURL`, `get`, `read`, `readJSON`, `stat`, `exists`, `list`, `del`, `deleteMany`, `move`, `copy`, `batch` |
-| `client.image` | `generate`, `edit`, `generateAsync`, `submitGenerate`, `getAsyncStatus` |
-| `client.audio` | `speech`, `speechAsync`, `transcribe`, `transcribeAsync` |
+| `client.image` | `generate`, `edit`, `generateAsync`, `editAsync`, `submitGenerate`, `submitEdit`, `waitGenerate`, `waitEdit`, `getAsyncStatus`, `getAsyncEditStatus` |
+| `client.audio` | `speech`, `speechAsync`, `submitSpeech`, `waitSpeech`, `getSpeechStatus`, `transcribe`, `transcribeAsync`, `submitTranscribe`, `waitTranscribe`, `getTranscribeStatus` |
 | `client.realtime` | `connect` → session: `on`, `send`, `appendAudio`, `commitAudio`, `mute`, `unmute`, `say`, `cancelResponse`, `update`, `sendFunctionResult`, `appendText`, `commitText`, `speak`, `close`, `closed` |
 | `client.video` | `generate`, `getStatus`, `wait`, `getContent` |
 | `client.embeddings` | `create` |
@@ -910,6 +1068,8 @@ Every call takes `{ signal }` for cancellation.
 Browser sign-in: `client.signIn()`, `client.signOut()`, `client.user`, `client.auth`.
 
 Sync: `client.sync.status()`, `now()`, `pause()`, `resume()`; option `sync`; events `sync:state`, `db:change`.
+
+Screen: `client.keepAwake.hold()`, `supported`, `active`; option `keepAwake`.
 
 Helpers: `hasCapabilityTag`, `acceptsModality`, `acceptsField`, `requiresField`, `allowedValuesFor`, `validateRequest`, `mediaSlots`, `inputModes`, `pickMode`, `placeMedia`, `placedFields`, `citation`, `describeRules`, `getOptionsSchema` (deprecated), `supportsVoiceClone`, `supportsInstructText`, `defaultVoice`, `encodeImageUrl`, `decodeMediaUrl`, `parseJSONLoose`, `pcm16FromFloat32`, `float32FromPCM16`, `bytesToBase64`, `base64ToBytes`, `ServerTools`, and the message builders `userMessage`, `systemMessage`, `assistantMessage`, `toolResultMessage`, `userMessageParts`, `textPart`, `imagePart`, `videoPart`, `audioPart`.
 
