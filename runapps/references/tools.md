@@ -57,9 +57,9 @@ A bundle with server functions (`.private/server/` + `"server"` in `bundle.json`
 {"app": "…", "name": "…", "description": "one line", "long_description": "Markdown",
  "category": "Creative|Content|Productivity|Marketing|Engineering|Design|Research|Data Analysis|Business|Finance",
  "icon_url": "https://… or data:image/…", "visibility": "draft|private|public",
- "screenshots": ["<url>", "…"]}
+ "screenshots": ["<url>", "…"], "screenshot_locales": {"<url>": "zh|en|"}}
 ```
-Only the fields present are changed. `screenshots` lists the urls of the app's current screenshots (from `get_app` or `upload_screenshot`) in the order to show them; one left out is deleted, and a url that is not one of them is refused (new pictures come from `upload_screenshot`). `visibility: "public"` requires a bundle; the first time it stores `pending` (reviewed) and the result carries a `note`; an app that is already public stays public. Returns the full app row.
+Only the fields present are changed. `screenshots` lists the urls of the app's current screenshots (from `get_app` or `upload_screenshot`) in the order to show them; one left out is deleted, and a url that is not one of them is refused (new pictures come from `upload_screenshot`). `screenshot_locales`, with `screenshots`, marks the pictures it names with the interface language they show (`zh`, `en`, or `""` for every language); a picture not named keeps its mark. `visibility: "public"` requires a bundle; the first time it stores `pending` (reviewed) and the result carries a `note`; an app that is already public stays public. Returns the full app row.
 
 ### `upload_bundle` — scope `develop`
 `{"app": "…", "entry_path": "index.html"}` (entry optional). Returns
@@ -74,13 +74,13 @@ The URL is single-use and needs no other authentication. The PUT answers `{"succ
 `{"app": "…", "data_base64": "<zip as base64>", "entry_path": "…"}`. Same effect and report as the PUT. For small bundles only (the whole zip travels inside the JSON-RPC message).
 
 ### `upload_screenshot` — scope `develop`
-`{"app": "…"}` returns
+`{"app": "…", "locale": "zh|en"}` (locale optional) returns
 ```json
 {"upload_url": "https://www.runapps.ai/api/agent/upload/<token>", "method": "PUT",
  "max_bytes": 20971520, "expires_in": 600,
  "curl": "curl -sS -X PUT --data-binary @shot.png '<upload_url>'"}
 ```
-`PUT` a PNG, JPEG or WebP there; it answers `{"success": true, "data": {"screenshots": [{"url", "thumb_url", "width", "height"}, …]}}`, the app's list with the new picture last. Or pass `"data_base64"` (the picture inline, a `data:` URL is fine) and get the list at once. The page shows them as a strip under the open button; they are live at once. Rules: at most 8; the longer side at most 2.5× the shorter; the shorter side at least 320 px; up to 20 MB. The platform shrinks the longest side to 2560 and re-encodes as WebP (metadata dropped). Take them from the running app: 3 to 5 that show its main screens.
+`PUT` a PNG, JPEG or WebP there; it answers `{"success": true, "data": {"screenshots": [{"url", "thumb_url", "width", "height", "locale"}, …]}}`, the app's list with the new picture last. Or pass `"data_base64"` (the picture inline, a `data:` URL is fine) and get the list at once. The page shows them as a strip under the open button; they are live at once. `locale` is the interface language the picture shows, for an app that has a Chinese and an English interface: take a set in each. A visitor sees the pictures marked with their language and the unmarked ones, in list order, and the other language's when there is nothing for theirs; leave it out for a picture that suits both. Rules: at most 8 a language (an unmarked picture counts in each); the longer side at most 2.5× the shorter; the shorter side at least 320 px; up to 20 MB. The platform shrinks the longest side to 2560 and re-encodes as WebP (metadata dropped). Take them from the running app: 3 to 5 that show its main screens.
 
 ## Danger
 
