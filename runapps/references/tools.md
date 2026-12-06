@@ -56,9 +56,10 @@ A bundle with server functions (`.private/server/` + `"server"` in `bundle.json`
 ```json
 {"app": "…", "name": "…", "description": "one line", "long_description": "Markdown",
  "category": "Creative|Content|Productivity|Marketing|Engineering|Design|Research|Data Analysis|Business|Finance",
- "icon_url": "https://… or data:image/…", "visibility": "draft|private|public"}
+ "icon_url": "https://… or data:image/…", "visibility": "draft|private|public",
+ "screenshots": ["<url>", "…"]}
 ```
-Only the fields present are changed. `visibility: "public"` requires a bundle; the first time it stores `pending` (reviewed) and the result carries a `note`; an app that is already public stays public. Returns the full app row.
+Only the fields present are changed. `screenshots` lists the urls of the app's current screenshots (from `get_app` or `upload_screenshot`) in the order to show them; one left out is deleted, and a url that is not one of them is refused (new pictures come from `upload_screenshot`). `visibility: "public"` requires a bundle; the first time it stores `pending` (reviewed) and the result carries a `note`; an app that is already public stays public. Returns the full app row.
 
 ### `upload_bundle` — scope `develop`
 `{"app": "…", "entry_path": "index.html"}` (entry optional). Returns
@@ -71,6 +72,15 @@ The URL is single-use and needs no other authentication. The PUT answers `{"succ
 
 ### `upload_bundle_base64` — scope `develop`
 `{"app": "…", "data_base64": "<zip as base64>", "entry_path": "…"}`. Same effect and report as the PUT. For small bundles only (the whole zip travels inside the JSON-RPC message).
+
+### `upload_screenshot` — scope `develop`
+`{"app": "…"}` returns
+```json
+{"upload_url": "https://www.runapps.ai/api/agent/upload/<token>", "method": "PUT",
+ "max_bytes": 20971520, "expires_in": 600,
+ "curl": "curl -sS -X PUT --data-binary @shot.png '<upload_url>'"}
+```
+`PUT` a PNG, JPEG or WebP there; it answers `{"success": true, "data": {"screenshots": [{"url", "thumb_url", "width", "height"}, …]}}`, the app's list with the new picture last. Or pass `"data_base64"` (the picture inline, a `data:` URL is fine) and get the list at once. The page shows them as a strip under the open button; they are live at once. Rules: at most 8; the longer side at most 2.5× the shorter; the shorter side at least 320 px; up to 20 MB. The platform shrinks the longest side to 2560 and re-encodes as WebP (metadata dropped). Take them from the running app: 3 to 5 that show its main screens.
 
 ## Danger
 
