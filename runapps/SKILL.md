@@ -17,7 +17,7 @@ The authoritative, always-current version is `https://www.runapps.ai/agent/setup
 2. **Poll**: `POST https://www.runapps.ai/api/agent/device/token` with `{"device_code": "…"}` every `interval` seconds. `status` is `pending` (wait), `slow_down` (back off), `denied` / `expired` (stop and tell the user) or `approved`, which returns `api_key` (`rk_…`), `key_prefix`, `scopes` and `mcp_url` — **once**. Write it into your MCP configuration immediately; never into the conversation, logs or a repository.
 3. **Connect**: MCP Streamable HTTP at `https://www.runapps.ai/api/mcp` with header `Authorization: Bearer <api_key>`. Claude Code: `claude mcp add --transport http runapps "https://www.runapps.ai/api/mcp" --header "Authorization: Bearer <api_key>"`. Codex: `[mcp_servers.runapps] url = "https://www.runapps.ai/api/mcp"`, `http_headers = { Authorization = "Bearer <api_key>" }`. Other clients: the same URL and header. Then `tools/list`; the `instructions` from `initialize` give the recommended workflow.
 
-Scopes: `read`, `develop`, `publish`, `gateway` are granted by default; `danger` (delete / unpublish) is never included unless you ask for it explicitly and tell the user why. The user can untick scopes on the approval page, and later rename the key, change its scopes or revoke it at `https://www.runapps.ai/dashboard/api` (a scope change applies to your next call, no new key needed). A tool called without its scope answers with an error naming the scope: ask the user to authorize again, do not work around it.
+Scopes: `read`, `develop`, `publish`, `gateway` are granted by default; `danger` (delete / unpublish) is never included unless you ask for it explicitly and tell the user why. The user can untick scopes on the approval page, and later rename the key, change its scopes or revoke it at `https://www.runapps.ai/dashboard/agents` (AI assistants) (a scope change applies to your next call, no new key needed). A tool called without its scope answers with an error naming the scope: ask the user to authorize again, do not work around it.
 
 The same key works at the gateway (`https://www.runapps.ai/v1`, OpenAI-compatible, `Authorization: Bearer rk_…`) when it has the `gateway` scope — for testing the app you build; each call is billed to the user. To disconnect for good, call `revoke_my_key` with `confirm: true`.
 
@@ -34,7 +34,7 @@ The same key works at the gateway (`https://www.runapps.ai/v1`, OpenAI-compatibl
 | Per-user files & sync | Each user has a file space per app (`client.files`), and an IndexedDB sync (`client.sync`) mirrors a local database into it. | SDK |
 | Public folder | What the creator keeps under `_public/` in their files for the app is readable by anyone with no token (`client.shared`): a template library, a skill list, any data the creator updates without a new bundle. One writer, many readers; a copy is the reader's own. | SDK |
 | Models | A catalogue of chat, vision, image, speech, transcription, video, embedding and realtime models; the request names the model by its catalogue name. | `list_models` |
-| Agent key | The `rk_` key you hold: `kind = agent`, scoped; listed under the user's API Keys. | `revoke_my_key` |
+| Agent key | The `rk_` key you hold: `kind = agent`, scoped; listed under the user's AI assistants. | `revoke_my_key` |
 
 Categories: Creative, Content, Productivity, Marketing, Engineering, Design, Research, Data Analysis, Business, Finance.
 

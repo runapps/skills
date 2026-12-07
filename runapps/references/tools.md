@@ -100,5 +100,5 @@ The URL is single-use and needs no other authentication. The PUT answers `{"succ
 | HTTP | meaning |
 |---|---|
 | 401 `invalid or revoked key` | wrong or revoked `rk_` key: run the device-code flow again |
-| 401 `this is a personal API key…` | a key made by hand on the API page; the MCP endpoint takes agent keys (device-code flow) |
+| 401 `this is a personal API key…` | a personal key from the API keys page; the MCP endpoint takes agent keys (device-code flow, or made by hand on the AI assistants page) |
 | 404 on the upload URL | ticket expired (10 min) or already used: call `upload_bundle` again |
