@@ -142,6 +142,7 @@ Upload your build as a **zip** on the app's publish page:
 - **Asset paths.** Your app runs at the root of its own address, so absolute paths such as `/assets/app.js` work.
 - **Client-side routing.** A request for a path without a file extension that doesn't exist, such as `/settings`, gets your entry page.
 - **Hidden files.** Files and folders whose name starts with a dot, such as `.env` or `.git`, are never served.
+- **Large files loaded on demand** (a runtime such as Pyodide, wasm engines, models, language data, sample scenes) belong in your [public folder](#large-files-loaded-on-demand), not in the zip. The zip is what every visit starts from; the public folder is fetched only when the app asks for a file.
 
 You can upload a new zip at any time; it replaces the old one immediately.
 
@@ -438,6 +439,29 @@ if (await client.shared.canPublish()) {
 An update shows on the next read: a file is served with its ETag and revalidated each time. `_public/` is an ordinary folder of the creator's files, so it also appears on their Storage page and works with `client.files`, a personal key (`PUT /v1/p/<slug>/files/_public/…`) and agents. To update several files at once, write them under a new folder and switch `index.json` last, so a reader never sees half an update.
 
 Everything in the folder is public. Do not put anything there that only some users may see. A file that is an HTML page or an SVG downloads when opened directly; `<img>` and `fetch()` work as usual. What another user puts under `_public/` in their own files is just their own file: only the creator's folder is served. Over HTTP: `GET /v1/apps/<slug>/public/<path>` and `GET /v1/apps/<slug>/public?prefix=&cursor=&limit=`.
+
+### Large files loaded on demand
+
+The public folder is also served on your app's own address, at **`/__runapps/public/<path>`**:
+
+```js
+// _public/pyodide@0.29.0/… in your files
+const py = await loadPyodide({ indexURL: "/__runapps/public/pyodide@0.29.0/" });
+
+const scene = await fetch("/__runapps/public/scenes@2026-12-07/tavern.json").then((r) => r.json());
+const worker = new Worker("/__runapps/public/engine@1.4.0/worker.js");
+```
+
+This is the place for what the app loads only when a user needs it: a language runtime, wasm engines, ML models, OCR language data, 3D models, sample content. Keep the zip to the app itself.
+
+- **Same origin as the app.** Relative URLs work, there is no CORS to set up, cross-origin isolation (COEP) does not get in the way, and a `new Worker()` script may come from here, which a cross-origin URL may not.
+- **Cached for good when the address names a version.** A file inside a folder named `<name>@<version>/` (`pyodide@0.29.0/`, `models@2/`, `scenes@2026-12-07/`) is served as immutable, so a user downloads it once. The same holds for any file asked for with `?v=<etag>` (its ETag from `client.shared.list`, or its first 8 characters). Never overwrite a file in a versioned folder: browsers keep the old one for a year. Put a new version in a new folder and point the app at it.
+- **Other files are checked on every load**, as on `client.shared`: an overwrite shows at once.
+- **Large files come straight from storage.** The server redirects them to the object store, which answers Range requests, so a large model or video streams and seeks.
+- **Upload once** with `client.shared.put`, the Storage page, or a personal key: `PUT /v1/p/<slug>/files/_public/<path>`. Files count towards your storage like any other.
+- Pages (HTML, SVG, XML) are not served to be opened: they download. Scripts, wasm, JSON, media and archives are served with their type, taken from the file name when it was stored as `application/octet-stream`.
+
+The same files stay readable from anywhere at `https://www.runapps.ai/v1/apps/<slug>/public/<path>` (what `client.shared.url` returns), which is revalidated every time; use the app-origin address in the app itself.
 
 ## Sending files to another app
 
@@ -766,6 +790,28 @@ client.keepAwake.active;     // is it being kept on now
 
 What it cannot do: a page in the background loses the lock (the SDK asks again when the page is shown, if work is still going on), and nothing stops the user from locking the phone or switching apps. For work that must survive that, use an async job and keep its id (`submitGenerate` + `waitGenerate`, `submitSpeech` + `waitSpeech`, `video.generate` + `wait`, …; see below), or a [server function](#server-functions).
 
+## Reports from your users
+
+The badge's popover has **Report a problem**. A user writes what went wrong, may attach a screenshot (captured from the page, pasted or picked; they see it before it goes) and sends it to you. You read reports on the app's publish page under *User reports*, or through the MCP tools `list_app_reports`, `get_app_report` and `resolve_app_report`. You are not told who sent one: each reporter is a short code, the same for one person within your app.
+
+A report also carries what the page remembered, so you can find the cause:
+
+- the app's version, if you say what it is: `new RunApps({ project, appVersion: "1.4.2" })`
+- the page's path, never its query or fragment
+- the last 20 uncaught errors and unhandled rejections of the page, with stacks
+- the last 20 platform calls and how each ended
+- the browser, window size, language and SDK version
+
+Addresses in errors and stacks lose their query and fragment before they are kept. All of it stays in the page's memory until a user sends a report: the SDK sends nothing by itself. After an uncaught error the badge's dot turns red for a few minutes and the popover's row asks whether to report it.
+
+```ts
+client.report.open();                                  // the SDK's window, from a button of your own
+client.report.open({ message: "Export stopped at 80%" }); // with words already in it
+await client.report.send({ message, screenshot });     // from a form of your own; screenshot is a Blob
+```
+
+`send` needs the app's own sign-in (a report belongs to an app), takes a JPEG, PNG or WebP of 4 MB at most, and a user may send ten an hour. The window is in Chinese when the page's `<html lang>` (else the browser's language) is, in English otherwise, and so is the badge's popover.
+
 ## Models
 
 ```ts
@@ -855,6 +901,8 @@ const e = await client.embeddings.create("text-embedding-3-small", { input: ["al
 ```
 
 `client.video.quote`, `client.image.quote` and `client.audio.quoteSpeech` take the same arguments as the call and return `{ total_cost, note }`: what the signed-in user would be charged, fees included, without running it. Video is the one to quote: a 30 s 1080p Seedance clip costs dollars, and the price depends on resolution, duration and reference clips. An upscale is priced by the size it makes (Topaz: one credit per 24 MP of output), so quote it too when the source can be large.
+
+`estimateCost(model, params)` gives the same call's price from the catalogue alone, at once and offline, in the same shape (`{ total_cost, note, unit_cost, units, unit, rate }`): the row of `fixed_cost_by_resolution` the gateway bills (`"<resolution>+audio"` while `generate_audio` is true, a quality's row for GPT Image, the dearest for a resolution the table lacks), the model's defaults for what the params leave out, seconds or `n` pictures. It leaves out what only the gateway knows (a fee per reference picture, a reference clip's seconds, a surcharge, platform and creator fees) and is null where the price depends on the result (tokens, speech). Show it while a `quote` is on its way, or to sum many calls; `unitCostRange(model)` is a picker's "$0.10–0.56 / s".
 
 A finished video is kept for 2 hours: `status.expires_at` (Unix seconds) is when `getContent` and `video_url` stop working. If the app needs the video later, save it before then:
 
@@ -1071,6 +1119,8 @@ Sync: `client.sync.status()`, `now()`, `pause()`, `resume()`; option `sync`; eve
 
 Screen: `client.keepAwake.hold()`, `supported`, `active`; option `keepAwake`.
 
+Reports: `client.report.open()`, `send()`; option `appVersion`.
+
 Helpers: `hasCapabilityTag`, `acceptsModality`, `acceptsField`, `requiresField`, `allowedValuesFor`, `validateRequest`, `mediaSlots`, `inputModes`, `pickMode`, `placeMedia`, `placedFields`, `citation`, `describeRules`, `getOptionsSchema` (deprecated), `supportsVoiceClone`, `supportsInstructText`, `defaultVoice`, `encodeImageUrl`, `decodeMediaUrl`, `parseJSONLoose`, `pcm16FromFloat32`, `float32FromPCM16`, `bytesToBase64`, `base64ToBytes`, `ServerTools`, and the message builders `userMessage`, `systemMessage`, `assistantMessage`, `toolResultMessage`, `userMessageParts`, `textPart`, `imagePart`, `videoPart`, `audioPart`.
 
 ### Addresses
@@ -1078,7 +1128,7 @@ Helpers: `hasCapabilityTag`, `acceptsModality`, `acceptsField`, `requiresField`,
 | Address | What it serves |
 |---|---|
 | `www.runapps.ai` | The website, dashboard, sign-in and the API (`/v1`) |
-| `<slug>.runapps.dev` | Each app |
+| `<slug>.runapps.dev` | Each app; its public folder at `/__runapps/public/` |
 | `files.runapps.ai` | Public file links |
 
 ## License
