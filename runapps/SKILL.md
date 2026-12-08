@@ -36,7 +36,7 @@ The same key works at the gateway (`https://www.runapps.ai/v1`, OpenAI-compatibl
 | Models | A catalogue of chat, vision, image, speech, transcription, video, embedding and realtime models; the request names the model by its catalogue name. | `list_models` |
 | Agent key | The `rk_` key you hold: `kind = agent`, scoped; listed under the user's AI assistants. | `revoke_my_key` |
 
-Categories: Creative, Content, Productivity, Marketing, Engineering, Design, Research, Data Analysis, Business, Finance.
+Categories: Video, Image, Audio, Writing (writing and office), Engineering (engineering and 3D).
 
 ## Workflow
 

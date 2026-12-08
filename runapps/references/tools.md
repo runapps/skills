@@ -55,7 +55,7 @@ A bundle with server functions (`.private/server/` + `"server"` in `bundle.json`
 ### `update_app` — scope `develop`; `visibility` also needs `publish`
 ```json
 {"app": "…", "name": "…", "description": "one line", "long_description": "Markdown",
- "category": "Creative|Content|Productivity|Marketing|Engineering|Design|Research|Data Analysis|Business|Finance",
+ "category": "Video|Image|Audio|Writing|Engineering",
  "icon_url": "https://… or data:image/…", "visibility": "draft|private|public",
  "screenshots": ["<url>", "…"], "screenshot_locales": {"<url>": "zh|en|"}}
 ```
