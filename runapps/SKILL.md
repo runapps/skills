@@ -73,6 +73,7 @@ Updates: upload a new bundle or change metadata any time; a public app stays pub
 | Writing the app: sign-in, chat, streaming, images, audio, video, files, sync, private prompts, errors | `references/sdk.md` |
 | Server code for the app: functions the page calls, routes and webhooks on the app's address, schedules, secrets, who pays | `references/sdk.md` → "Server functions" |
 | Long jobs that survive restarts, wait for the user or take days: `ctx.step`, `client.server.create`, run events | `references/sdk.md` → "Durable runs" |
+| Pictures out of a video (its last frame to continue a clip, thumbnails, a poster), in the page or a server function: `client.video.frames` | `references/sdk.md` → "Pictures out of a video" |
 | Web search and reading pages, from code (`client.web`) or by the model (`chat.create({ platformTools })`, an agent's `webTools`) | `references/sdk.md` → "Web search and reading pages" |
 | Exact tool parameters and result shapes | `references/tools.md` |
 | Connecting (full text, always current) | https://www.runapps.ai/agent/setup.md |
