@@ -46,11 +46,11 @@ A bundle with server functions (`.private/server/` + `"server"` in `bundle.json`
 
 A bundle that declares model slots (`"models"` in `bundle.json`; a call names one as `model: "@<slot>"`) has a `models` key:
 ```json
-{"models": {"slots": [{"name": "architect", "capability": "text", "tier": "pro", "label": {"en": "Architecture"},
-                       "model": "GPT-6.2 Astra", "from": "tier"}],
+{"models": {"slots": [{"name": "architect", "capability": "text", "label": {"en": "Architecture"},
+                       "default": "GPT-6.2 Astra", "model": "GPT-6.2 Astra", "from": "app"}],
   "problems": ["models.bad: capability \"smell\" is not one of …; left out"]}}
 ```
-`model` is what a call naming the slot runs on now; `from` says where that came from (`admin`: chosen by the platform for this app, `app`: the slot's own `default`, `tier`, `default`: the platform default). A slot listed under `problems` was left out: calls naming it run on the platform default until the bundle is fixed.
+`model` is what a call naming the slot runs on now; `from` says where that came from (`admin`: chosen by the platform for this app, `app`: the slot's own `default`, `default`: the platform default). A slot listed under `problems` was left out: calls naming it run on the platform default until the bundle is fixed.
 
 ### `list_models` — scope `read`
 `{"capability": "text|vision|image_generation|image_edit|text_to_speech|speech_to_text|video_generation|embedding|realtime"}` (optional). Each row: `name` (use verbatim as `model`), `capability`, `provider`, and either `usd_per_mtok_in` / `usd_per_mtok_out` or `usd_per_call`.
