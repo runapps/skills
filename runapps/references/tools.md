@@ -48,9 +48,10 @@ A bundle that declares model slots (`"models"` in `bundle.json`; a call names on
 ```json
 {"models": {"slots": [{"name": "architect", "capability": "text", "label": {"en": "Architecture"},
                        "default": "GPT-6.2 Astra", "model": "GPT-6.2 Astra", "from": "app"}],
-  "problems": ["models.bad: capability \"smell\" is not one of …; left out"]}}
+  "problems": ["models.bad: capability \"smell\" is not one of …; left out",
+               "models.cover: default \"Seedream 9\" is not a model in the catalogue (list_models has the names); the slot runs on the platform default until it is"]}}
 ```
-`model` is what a call naming the slot runs on now; `from` says where that came from (`admin`: chosen by the platform for this app, `app`: the slot's own `default`, `default`: the platform default). A slot listed under `problems` was left out: calls naming it run on the platform default until the bundle is fixed.
+`model` is what a call naming the slot runs on now; `from` says where that came from (`admin`: chosen by the platform for this app, `app`: the slot's own `default`, `default`: the platform default). `problems` has two kinds of entry. A slot that was **left out** (a bad name or capability) is not in `slots`, and calls naming it run on the platform default until the bundle is fixed. A slot whose **`default` cannot be used** (not a name from `list_models`, a model that left the catalogue, or one of another kind than the slot's capability) is kept and works, on the platform default: fix the name in `bundle.json` and upload again. Neither is ever an error for the app's users.
 
 ### `list_models` — scope `read`
 `{"capability": "text|vision|image_generation|image_edit|text_to_speech|speech_to_text|video_generation|embedding|realtime"}` (optional). Each row: `name` (use verbatim as `model`), `capability`, `provider`, and either `usd_per_mtok_in` / `usd_per_mtok_out` or `usd_per_call`.
