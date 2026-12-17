@@ -26,11 +26,11 @@ No arguments. Returns an array of
 `{"app": …}` → the bundle report:
 ```json
 {"entry_path": "index.html", "files": 12, "size_bytes": 123456,
- "sdk": "latest.js (platform-served, recommended)" | "bundled or imported",
+ "sdk": "latest.js (platform-served, recommended)",
  "private_prompts": ["system"], "note": "dot folders (.private/…) are never served to browsers",
  "warnings": ["…"], "url": "https://<slug>.runapps.dev"}
 ```
-Warnings worth fixing before publishing: entry not at the zip root, SDK not loaded, an API key in the page.
+Warnings worth fixing before publishing: entry not at the zip root, SDK not loaded, an API key in the page. `own_sdk` (only for a bundle stored before such uploads were refused) lists files that carry their own SDK or agent harness, or load a fixed version: the next upload must use the platform's scripts.
 
 A bundle with server functions (`.private/server/` + `"server"` in `bundle.json`) has one more key:
 ```json
