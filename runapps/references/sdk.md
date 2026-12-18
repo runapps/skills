@@ -40,7 +40,7 @@ import { RunApps, APIError, type FileObject } from "@runappsai/sdk";
 
 - The script tag is still needed. Without it the first use throws an error that says so.
 - Run the same install command again for the newest types.
-- No access to GitHub? `npm i -D https://www.runapps.ai/sdk/types-0.35.0.tgz` is the same package.
+- No access to GitHub? `npm i -D https://www.runapps.ai/sdk/types-0.37.0.tgz` is the same package.
 - Not importing anything? `/// <reference types="@runappsai/sdk/global" />` types the global `RunApps`.
 - In Next.js, load the script with `<Script src="…/sdk/latest.js" strategy="beforeInteractive" />`. Importing the package on the server is fine; use it in the browser.
 
@@ -506,6 +506,29 @@ This is the place for what the app loads only when a user needs it: a language r
 
 The same files stay readable from anywhere at `https://www.runapps.ai/v1/apps/<slug>/public/<path>` (what `client.shared.url` returns), which is revalidated every time; use the app-origin address in the app itself.
 
+## Teams
+
+A user may be in teams (团队): spaces several people share. Each app has a folder of its own in every team its user is in, and decides itself what goes there — Infinite Canvas keeps a shared asset and character library. Teams are made, and people invited and given their role, on the site (`client.spaces.manageURL()`), never in an app; an app only reads and writes the team folders of the user it runs for.
+
+```ts
+const teams = await client.spaces.list();          // [] when the user is in none: show nothing
+for (const team of teams) {
+  console.log(team.name, team.role);               // "view" | "add" | "edit" | "owner"
+  const { files } = await team.files.list({ prefix: "library/" });
+  // files[i].created_by / updated_by: user ids; team.members() names them
+}
+const team = await client.spaces.get(id);
+await team.files.put("library/a.json", JSON.stringify(entry), { ifNoneMatch: true });
+await team.files.putFromURL("library/a.png", myFile.url);   // copy one of the user's own files in
+if (await team.can("delete", file)) await team.files.del(file.path);
+```
+
+- `team.files` is a `FilesService` like `client.files` (put, get, readJSON, list, stat, putFromURL, move, copy, del, deleteMany), on the app's folder of that team. Signed links and file tokens are not there; use a file's `url`, a permanent link anyone with it can open.
+- **Roles**, each including the one before: `view` reads; `add` creates files and changes or deletes only those it created; `edit` changes and deletes any; `owner` also manages the team. A write the role does not allow is an `APIError` 403 with `code` `space_read_only` or `space_not_yours`; a team the user is not (or no longer) in is 404 `space_not_found`. `team.can(op, file?)` says beforehand.
+- **Who pays**: a write is charged to whoever makes it, as storage at the usual price, with no free allowance; nothing a team holds counts towards anyone's own storage. Files stay when the person who wrote them leaves.
+- **Following changes**: `team.changes(since)` answers `{changes: [{path, op: "put" | "delete", by, seq}], seq, more, reset}`. From 0 it names every file there is; keep `seq` and ask again from it (every 20 s or so while the team is on screen). `more`: ask again at once. `reset`: your place was too old, start again from 0.
+- One file per record works best: a member with `add` can never write a file someone else made, so a shared index file would refuse them. Copy a team file into the user's own files before building on it, so the user's work does not break when the team's copy changes or goes.
+
 ## Sending files to another app
 
 An app can send files to another app on the platform — a canvas sends a clip to a video editor, the editor sends its export on to the canvas or to any other app. Sending is one way, and each app treats what it receives its own way. The apps never share storage: the files travel as links, and the receiving app copies them into its own.
@@ -734,7 +757,7 @@ A **webhook** is a route with `"auth": "none"`. Check the sender yourself with `
 
 Running a function is free; only what it uses is charged (models, platform tools, file writes past the free allowance). A call may spend up to `max_cost` dollars (2 by default, 20 at most). Everything you pay for, schedules and anonymous routes together, stops at `daily_budget` dollars per UTC day (2 by default, 50 at most), so a stranger hammering a public route cannot spend more than that.
 
-**The client inside a function** has `chat`, `image`, `video`, `audio`, `embeddings`, `files`, `models`, `tools`, `web`, `shared` and `assets`. What differs from a page:
+**The client inside a function** has `chat`, `image`, `video`, `audio`, `embeddings`, `files`, `models`, `tools`, `web` and `shared`. What differs from a page:
 
 - **Media comes as links, not bytes.** An image (`data[0].url`), a speech clip (`result.url`; there is no `result.data` in a function) or a finished video (`video_url`) reaches the function as a link. Keep it with `client.files.putFromURL(path, link)`, or return `fetch(link)` from a route; `(await fetch(link)).arrayBuffer()` reads it when the function really needs the bytes (4 MB at most). Model results are temporary, and a link the platform gave a function means nothing once the call has ended.
 - **Waiting costs nothing.** `client.video.wait(id)` and the async image and audio calls are one `await`, however long they take.
@@ -1042,6 +1065,10 @@ await client.chat.create({ model, messages });
 
 **With the agent harness, no code.** A slot named `assistant` is where [`@runappsai/agent`](https://github.com/runapps/agent) (0.3.6+) runs a chat or an agent whose host names no model: declare it in `bundle.json` and `renderChat(el, { client })` sends `"@assistant"` by itself, reads the slot's model for its limits and shows it as the default in its settings, where the user can pick another. An app that declares no such slot sends no model, as before; a slot of another name is passed as `model: "@<slot>"`.
 
+### Models on your own computer
+
+With [RunApps Connector](https://www.runapps.ai/dashboard/local/download) the AI models on a computer can be used in RunApps apps, free of charge ([how it works](docs/connector/README.md)). Access is turned on for each account: [ask for it](docs/connector/README.md#ask-for-access). Ollama, LM Studio, vLLM and other programs with an OpenAI-style chat API are found by themselves. Anything else, such as ComfyUI, Whisper or a program of your own, needs a small server in front of it that says what it can do: [docs/connector](docs/connector) has the protocol, its JSON Schema, examples, ready-made servers in JavaScript and Python, and a check to run. It is written so that an AI assistant can build one from it.
+
 ## Image, audio, video, embeddings
 
 ```ts
@@ -1134,33 +1161,19 @@ Only H.264 video in MP4 or MOV is read — what the platform's video models make
 
 ### Faces in Seedance references
 
-Seedance refuses a reference picture with a realistic face. For users the platform has enabled it for (`seedance_asset_verify` in `client.me().features`), a Seedance call does this by itself: every picture in `first_frame_url`, `last_frame_url` and `reference_image_urls` is checked, and one with a face is sent to Seedance as its asset, so an app just sends its pictures. The call fails only when Volcengine's review refuses a picture (`rejected`, 422) or the library is too busy to take it (`busy`, 429, with `Retry-After`); a picture that cannot be checked goes as it was. For other users nothing changes.
+Seedance refuses a reference picture with a realistic face unless it is in the platform's asset library. The platform takes care of that: a Seedance call that needs it has every picture in `first_frame_url`, `last_frame_url` and `reference_image_urls` checked for faces, and one with a face goes to Seedance as its asset. An app just sends its pictures; there is nothing to call first.
 
-The task says what was done with each picture:
-
-```ts
-const task = await client.video.generate("Seedance 2.5", { prompt: "…", first_frame_url: photo, reference_image_urls: [a, b] });
-task.asset_verify;
-// [{ field: "first_frame_url",         status: "active",  asset: "asset://asset-…", faces: 1, cached: true },
-//  { field: "reference_image_urls[0]", status: "no_face", faces: 0 },
-//  { field: "reference_image_urls[1]", status: "unverified", code: "invalid_image", error: "…", faces: 0 }]
-```
-
-`active` went as its asset, `no_face` and `unverified` went as they were, `provided` was an `asset://` you sent. A stopped call's error names the picture (`Seedance asset verification (reference_image_urls[1]): …`).
-
-To check a picture before the call (to tell the user early, or to keep the `asset://` yourself), `client.assets.verify(url)` puts the picture into the platform's Seedance asset library (Volcengine reviews it in a few seconds) and returns an `asset://` URI that Seedance takes in the picture's place:
+The call fails only when Volcengine's review refuses a picture (422) or the asset library is too busy to take one (429; wait `e.retryAfter` seconds, then submit again):
 
 ```ts
-const me = await client.me();                       // { id, name, features }
-if (me.features.includes("seedance_asset_verify")) {
-  const v = await client.assets.verify(pictureUrl); // https:// or data: URI
-  // { status: "active", asset: "asset://asset-…", faces: 1 }  or  { status: "no_face", faces: 0 }
-  const ref = v.status === "active" ? v.asset : pictureUrl;
-  await client.video.generate("Seedance 2.5", { prompt: "…", reference_image_urls: [ref] });
+try {
+  await client.video.generate("Seedance 2.5", { prompt: "…", first_frame_url: photo, reference_image_urls: [a, b] });
+} catch (e) {
+  if (e instanceof APIError && e.statusCode === 429 && e.retryAfter) { /* try again in e.retryAfter s */ }
+  else if (e instanceof APIError && e.statusCode === 422) { /* Volcengine's review refused a picture: e.message says why */ }
+  else throw e;
 }
 ```
-
-The library keeps the pictures used lately and drops the rest, so call `verify` again right before each Seedance call (a picture still held answers at once). Errors carry a `code`: `invalid_image` (under 300 px or over 6000 px a side, or width/height outside 0.4–2.5), `feature_not_enabled`, `rejected` (Volcengine's review refused it), `busy` (429; retry after `e.retryAfter` seconds).
 
 ## Realtime voice
 
